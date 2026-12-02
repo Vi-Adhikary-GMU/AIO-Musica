@@ -5,6 +5,10 @@
     <string name="status_idle">Choose a song from your device to add it to AIO-Musica.</string>
     <string name="status_uploading">Adding file… %1$d%%</string>
     <string name="status_complete">Added %1$s</string>
+
+    <!-- Splash Screen Branding -->
+    <string name="splash_title">AIO MUSICA</string>
+
     <string name="library">Library</string>
     <string name="playlist">Playlist</string>
     <string name="music">Music</string>
@@ -41,10 +45,23 @@
     <string name="stem_unmute">Unmute</string>
     <string name="stem_export_description">Export %1$s stem</string>
     <string name="stem_export_title">Export stem?</string>
-    <string name="stem_export_message">Download the %1$s stem to your device?</string>
+    <string name="stem_export_message">Save the %1$s stem to a location you choose?</string>
     <string name="stem_export_confirm">Export</string>
-    <string name="stem_export_started">Exporting %1$s…</string>
     <string name="stem_volume">Volume</string>
+    <string name="stem_separate_button">Separate current song</string>
+    <string name="stem_separate_no_song">Pick a song in the Original tab first.</string>
+    <string name="stem_empty">No stems yet. Separate the current song to see them.</string>
 
+    <!-- Original music player. -->
+    <string name="player_no_song">No song selected</string>
+    <string name="player_unknown_artist">Unknown Artist</string>
+    <string name="player_previous">Prev</string>
+    <string name="player_play">Play</string>
+    <string name="player_pause">Pause</string>
+    <string name="player_next">Next</string>
+
+    <string name="mixer_empty_message">No separated tracks yet</string>
+    <string name="player_load_error">Unable to play this song.</string>
+    <string name="playback_channel_name">Music playback</string>
 
 </resources>
