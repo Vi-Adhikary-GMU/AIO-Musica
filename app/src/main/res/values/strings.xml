@@ -62,5 +62,6 @@
 
     <string name="mixer_empty_message">No separated tracks yet</string>
     <string name="player_load_error">Unable to play this song.</string>
+    <string name="playback_channel_name">Music playback</string>
 
 </resources>

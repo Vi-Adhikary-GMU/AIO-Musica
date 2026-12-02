@@ -1,9 +1,9 @@
 package com.example.aio_musica.ui
 
-import android.media.MediaPlayer
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -14,20 +14,29 @@ import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.activityViewModels
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.example.aio_musica.R
 import com.example.aio_musica.library.LibraryViewModel
 import com.example.aio_musica.library.Song
+import com.example.aio_musica.playback.PlaybackController
+import com.example.aio_musica.playback.PlaybackState
 import com.google.android.material.tabs.TabLayout
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * Displays the Original Music Player and Mixer tabs.
  *
- * Reads imported songs from the shared LibraryViewModel and
- * plays their local audio files using Android MediaPlayer.
- *
- * Playback resources are released when the Music screen closes.
+ * Reads imported songs from the shared LibraryViewModel and shows the controls for
+ * [PlaybackController], which owns the audio. Because the player lives outside this
+ * screen, a song keeps playing when the user changes tabs or leaves the app, and this
+ * screen simply picks up the current song again when it reopens.
  */
 class MusicScreen : Fragment() {
 
@@ -35,9 +44,8 @@ class MusicScreen : Fragment() {
     private val stemMixerViewModel: StemMixerViewModel by activityViewModels()
 
     private var songs: List<Song> = emptyList()
-    private var mediaPlayer: MediaPlayer? = null
-    private var selectedSongId: String? = null
     private var isSeeking = false
+    private var askedForNotificationPermission = false
 
     private lateinit var songPicker: Spinner
     private lateinit var songTitle: TextView
@@ -46,30 +54,12 @@ class MusicScreen : Fragment() {
     private lateinit var currentTime: TextView
     private lateinit var totalTime: TextView
     private lateinit var playPauseButton: Button
+    private lateinit var previousButton: Button
+    private lateinit var nextButton: Button
 
-    private val progressHandler = Handler(Looper.getMainLooper())
-
-    /**
-     * Updates the progress bar during playback.
-     *
-     * Runs approximately every 500 milliseconds and stops
-     * automatically when the player is no longer playing.
-     */
-    private val progressUpdater = object : Runnable {
-        override fun run() {
-            val player = mediaPlayer ?: return
-
-            if (!player.isPlaying) return
-
-            if (!isSeeking) {
-                val position = player.currentPosition
-                songProgress.progress = position
-                currentTime.text = formatPlaybackTime(position)
-            }
-
-            progressHandler.postDelayed(this, 500L)
-        }
-    }
+    /** Playback works whatever the answer; without it only the notification is missing. */
+    private val requestNotificationPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     /**
      * Creates the Music screen layout.
@@ -90,6 +80,7 @@ class MusicScreen : Fragment() {
 
         setupTabs(view)
         setupPlayer(view)
+        observePlayback()
     }
 
     /**
@@ -114,8 +105,8 @@ class MusicScreen : Fragment() {
             mixerContainer.visibility = if (show) View.VISIBLE else View.GONE
 
             // Pause the original song when opening the Mixer.
-            if (show && mediaPlayer?.isPlaying == true) {
-                pausePlayback()
+            if (show && PlaybackController.state.value.isPlaying) {
+                PlaybackController.pause()
             }
         }
 
@@ -134,8 +125,8 @@ class MusicScreen : Fragment() {
     /**
      * Connects the Original player controls to the Library.
      *
-     * Reloads the saved songs, populates the song selector,
-     * and configures playback buttons and seeking.
+     * Reloads the saved songs, hands them to the player, populates the song
+     * selector, and configures playback buttons and seeking.
      */
     private fun setupPlayer(view: View) {
         songPicker = view.findViewById(R.id.songPicker)
@@ -145,15 +136,15 @@ class MusicScreen : Fragment() {
         currentTime = view.findViewById(R.id.currentTime)
         totalTime = view.findViewById(R.id.totalTime)
         playPauseButton = view.findViewById(R.id.playPauseButton)
+        previousButton = view.findViewById(R.id.previousSongButton)
+        nextButton = view.findViewById(R.id.nextSongButton)
 
-        val previousButton =
-            view.findViewById<Button>(R.id.previousSongButton)
-        val nextButton =
-            view.findViewById<Button>(R.id.nextSongButton)
-
-        // Load songs previously imported into the Library.
+        // Load songs previously imported into the Library. A song that is already
+        // playing stays untouched as long as it is still in the Library.
+        PlaybackController.attach(requireContext())
         libraryViewModel.reload()
         songs = libraryViewModel.state.value.songs
+        PlaybackController.syncQueue(songs)
 
         val songNames = songs.map { "${it.title} - ${it.artist}" }
 
@@ -168,12 +159,13 @@ class MusicScreen : Fragment() {
         )
         songPicker.adapter = adapter
 
-        // Only enable controls when songs are available.
+        // Show the song that is already loaded (for example after changing tabs).
+        val currentIndex = PlaybackController.state.value.index
+        if (currentIndex in songs.indices) {
+            songPicker.setSelection(currentIndex, false)
+        }
+
         songPicker.isEnabled = songs.isNotEmpty()
-        previousButton.isEnabled = songs.size > 1
-        nextButton.isEnabled = songs.size > 1
-        playPauseButton.isEnabled = false
-        songProgress.isEnabled = false
 
         // Prepare the selected song without automatically playing it.
         songPicker.onItemSelectedListener =
@@ -184,30 +176,26 @@ class MusicScreen : Fragment() {
                     position: Int,
                     id: Long
                 ) {
-                    loadSong(position)
+                    if (position != PlaybackController.state.value.index) {
+                        PlaybackController.select(position)
+                    }
                 }
 
                 override fun onNothingSelected(parent: AdapterView<*>?) {}
             }
 
         playPauseButton.setOnClickListener {
-            togglePlayback()
+            askForNotificationPermissionOnce()
+            PlaybackController.toggle()
         }
 
+        // The selector follows along in render().
         previousButton.setOnClickListener {
-            if (songs.isNotEmpty()) {
-                val index =
-                    (songPicker.selectedItemPosition - 1 + songs.size) % songs.size
-                songPicker.setSelection(index)
-            }
+            PlaybackController.skipToPrevious(autoPlay = false)
         }
 
         nextButton.setOnClickListener {
-            if (songs.isNotEmpty()) {
-                val index =
-                    (songPicker.selectedItemPosition + 1) % songs.size
-                songPicker.setSelection(index)
-            }
+            PlaybackController.skipToNext(autoPlay = false)
         }
 
         // Allow the user to move to a specific playback position.
@@ -228,146 +216,99 @@ class MusicScreen : Fragment() {
                 }
 
                 override fun onStopTrackingTouch(seekBar: SeekBar?) {
-                    mediaPlayer?.seekTo(songProgress.progress)
+                    PlaybackController.seekTo(songProgress.progress)
                     isSeeking = false
                 }
             }
         )
-
-        // Load the first song when the Library is not empty.
-        if (songs.isNotEmpty()) {
-            loadSong(0)
-        }
     }
 
     /**
-     * Loads a selected Library song into MediaPlayer.
+     * Keeps the controls in step with the player while this screen is visible.
      *
-     * Releases the previous player before preparing the new
-     * audio file. The song does not begin playing automatically.
-     *
-     * @param position Index of the song in the Library list.
+     * Covers changes made here and changes made from the notification, such as
+     * Next or a new position on the timeline.
      */
-    private fun loadSong(position: Int) {
-        val song = songs.getOrNull(position) ?: return
-
-        // Avoid preparing the same song twice.
-        if (selectedSongId == song.id && mediaPlayer != null) {
-            return
-        }
-
-        releasePlayer()
-
-        songTitle.text = song.title
-        songArtist.text = song.artist
-
-        try {
-            val player = MediaPlayer.create(requireContext(), song.uri)
-                ?: throw IllegalStateException("Unable to open audio file")
-
-            mediaPlayer = player
-            selectedSongId = song.id
-
-            // Tell the Mixer which song it can separate.
-            stemMixerViewModel.setCurrentSong(song)
-
-            songProgress.max = player.duration.coerceAtLeast(0)
-            songProgress.isEnabled = true
-
-            totalTime.text = formatPlaybackTime(player.duration)
-            playPauseButton.isEnabled = true
-
-            // Reset controls when playback reaches the end.
-            player.setOnCompletionListener {
-                progressHandler.removeCallbacks(progressUpdater)
-                it.seekTo(0)
-
-                songProgress.progress = 0
-                currentTime.text = formatPlaybackTime(0)
-                playPauseButton.setText(R.string.player_play)
+    private fun observePlayback() {
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch {
+                    PlaybackController.state.collect { render(it) }
+                }
+                launch {
+                    PlaybackController.loadErrors.collect {
+                        Toast.makeText(
+                            requireContext(),
+                            R.string.player_load_error,
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+                // Moves the timeline roughly every 500 milliseconds while playing.
+                launch {
+                    while (true) {
+                        if (PlaybackController.state.value.isPlaying && !isSeeking) {
+                            showPosition(PlaybackController.currentPosition())
+                        }
+                        delay(500L)
+                    }
+                }
             }
-
-        } catch (e: Exception) {
-            releasePlayer()
-
-            Toast.makeText(
-                requireContext(),
-                R.string.player_load_error,
-                Toast.LENGTH_SHORT
-            ).show()
         }
     }
 
-    /**
-     * Starts or pauses the currently selected song.
-     *
-     * Updates the button label and playback progress timer.
-     */
-    private fun togglePlayback() {
-        val player = mediaPlayer ?: return
+    /** Draws the song, buttons and timeline for [state]. */
+    private fun render(state: PlaybackState) {
+        val song = state.currentSong
+        songTitle.text = song?.title ?: getString(R.string.player_no_song)
+        songArtist.text = song?.artist ?: getString(R.string.player_unknown_artist)
 
-        try {
-            if (player.isPlaying) {
-                pausePlayback()
-            } else {
-                player.start()
-                playPauseButton.setText(R.string.player_pause)
-
-                progressHandler.removeCallbacks(progressUpdater)
-                progressHandler.post(progressUpdater)
-            }
-        } catch (e: IllegalStateException) {
-            releasePlayer()
-
-            Toast.makeText(
-                requireContext(),
-                R.string.player_load_error,
-                Toast.LENGTH_SHORT
-            ).show()
+        // Keep the selector on the song that is actually loaded.
+        if (state.index in songs.indices && songPicker.selectedItemPosition != state.index) {
+            songPicker.setSelection(state.index, false)
         }
+
+        previousButton.isEnabled = songs.size > 1
+        nextButton.isEnabled = songs.size > 1
+        playPauseButton.isEnabled = state.isLoaded
+        playPauseButton.setText(
+            if (state.isPlaying) R.string.player_pause else R.string.player_play
+        )
+
+        songProgress.isEnabled = state.isLoaded
+        songProgress.max = state.durationMs
+        totalTime.text = formatPlaybackTime(state.durationMs)
+        if (!isSeeking) {
+            showPosition(if (state.isLoaded) PlaybackController.currentPosition() else 0)
+        }
+
+        // Tell the Mixer which song it can separate.
+        stemMixerViewModel.setCurrentSong(if (state.isLoaded) song else null)
+    }
+
+    private fun showPosition(positionMs: Int) {
+        songProgress.progress = positionMs
+        currentTime.text = formatPlaybackTime(positionMs)
     }
 
     /**
-     * Pauses playback and stops progress updates.
+     * Asks once for permission to show the playback notification (Android 13+).
      *
-     * Does not discard the current song or playback position.
+     * Music starts either way; without permission the controls just are not
+     * shown outside the app.
      */
-    private fun pausePlayback() {
-        mediaPlayer?.pause()
-        progressHandler.removeCallbacks(progressUpdater)
-        playPauseButton.setText(R.string.player_play)
-    }
+    private fun askForNotificationPermissionOnce() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (askedForNotificationPermission) return
+        askedForNotificationPermission = true
 
-    /**
-     * Releases MediaPlayer and resets playback controls.
-     *
-     * Ensures only one audio player is active at a time.
-     */
-    private fun releasePlayer() {
-        progressHandler.removeCallbacks(progressUpdater)
+        val granted = ContextCompat.checkSelfPermission(
+            requireContext(), Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
 
-        mediaPlayer?.release()
-        mediaPlayer = null
-        selectedSongId = null
-        stemMixerViewModel.setCurrentSong(null)
-
-        songProgress.progress = 0
-        songProgress.max = 0
-        songProgress.isEnabled = false
-
-        currentTime.text = formatPlaybackTime(0)
-        totalTime.text = formatPlaybackTime(0)
-
-        playPauseButton.isEnabled = false
-        playPauseButton.setText(R.string.player_play)
-    }
-
-    /**
-     * Cleans up audio resources when leaving the Music screen.
-     */
-    override fun onDestroyView() {
-        releasePlayer()
-        super.onDestroyView()
+        if (!granted) {
+            requestNotificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
     }
 }
 

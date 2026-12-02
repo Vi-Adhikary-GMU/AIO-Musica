@@ -1,5 +1,6 @@
 package com.example.aio_musica
 
+import android.content.Intent
 import android.os.Bundle
 import android.view.View
 import android.widget.FrameLayout
@@ -59,8 +60,11 @@ class MainActivity : AppCompatActivity() {
         // Initialize MVSEP integration using the configured API token.
         initializeMvsep()
 
-        // Play branding only on initial launch.
-        if (savedInstanceState == null) {
+        // Opened from the playback notification: go straight to Music.
+        val openMusicTab = intent.getBooleanExtra(EXTRA_OPEN_MUSIC_TAB, false)
+
+        // Play branding only on initial launch (not when returning to a song).
+        if (savedInstanceState == null && !openMusicTab) {
             showBrandingAnimation()
         } else {
             findViewById<FrameLayout>(
@@ -106,10 +110,33 @@ class MainActivity : AppCompatActivity() {
             true
         }
 
-        // Display the File screen on initial launch.
+        // Display the File screen on initial launch, or Music when opened
+        // from the playback notification.
         if (savedInstanceState == null) {
-            bottomNavigation.selectedItemId = R.id.nav_file
+            bottomNavigation.selectedItemId =
+                if (openMusicTab) R.id.nav_music else R.id.nav_file
         }
+    }
+
+    /**
+     * Handles the playback notification being tapped while the app is
+     * already running, by switching to the Music tab.
+     *
+     * @param intent The new intent delivered to this activity.
+     */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+
+        if (intent.getBooleanExtra(EXTRA_OPEN_MUSIC_TAB, false)) {
+            findViewById<BottomNavigationView>(R.id.bottomNavigation)
+                .selectedItemId = R.id.nav_music
+        }
+    }
+
+    companion object {
+        /** Intent extra set by the playback notification to open the Music tab. */
+        const val EXTRA_OPEN_MUSIC_TAB = "com.example.aio_musica.OPEN_MUSIC_TAB"
     }
 
     /**
