@@ -36,7 +36,8 @@ class StemMixerScreen : Fragment() {
     private lateinit var stemList: RecyclerView
     private lateinit var adapter: StemAdapter
 
-    private val stemPlayer = StemPlayer()
+    /** The player belongs to the ViewModel so it survives tab switches (see [StemMixerViewModel]). */
+    private val stemPlayer: StemPlayer get() = viewModel.stemPlayer
     private var progressJob: Job? = null
     private var isSeeking = false
 
@@ -91,6 +92,20 @@ class StemMixerScreen : Fragment() {
             playButton.setText(R.string.player_play)
             seekBar.progress = stemPlayer.position
             timeText.text = formatPlaybackTime(stemPlayer.position)
+        }
+
+        /** Puts the play button, timeline and time back to match the player (used on reopen too). */
+        fun syncControls() {
+            playButton.isEnabled = stemPlayer.hasStems
+            seekBar.isEnabled = stemPlayer.hasStems
+            seekBar.max = stemPlayer.duration
+            if (!isSeeking) {
+                seekBar.progress = stemPlayer.position
+                timeText.text = formatPlaybackTime(stemPlayer.position)
+            }
+            playButton.setText(
+                if (stemPlayer.isPlaying) R.string.player_pause else R.string.player_play
+            )
         }
 
         stemPlayer.onCompleted = { showStopped() }
@@ -157,13 +172,11 @@ class StemMixerScreen : Fragment() {
                             stemPlayer.pause()
                             stemPlayer.load(requireContext(), stems)
                             showStopped()
-                            seekBar.max = stemPlayer.duration
-                            seekBar.progress = 0
-                            playButton.isEnabled = stemPlayer.hasStems
-                            seekBar.isEnabled = stemPlayer.hasStems
                         } else {
                             stemPlayer.applyVolumes(stems)
                         }
+                        // Also restores the controls when the Mixer is reopened with stems already loaded.
+                        syncControls()
                         emptyMessage.visibility = if (stems.isEmpty()) View.VISIBLE else View.GONE
                     }
                 }
@@ -171,6 +184,15 @@ class StemMixerScreen : Fragment() {
                     viewModel.isProcessing.collect { busy ->
                         separateProgress.visibility = if (busy) View.VISIBLE else View.GONE
                         separateButton.isEnabled = !busy
+                    }
+                }
+                // Picking a song that was separated before brings its saved stems back.
+                launch {
+                    viewModel.currentSong.collect { song ->
+                        viewModel.showStemsFor(
+                            song,
+                            song?.let { File(requireContext().filesDir, "stems/${it.id}") }
+                        )
                     }
                 }
                 launch { viewModel.status.collect { separateStatus.text = it } }
@@ -186,10 +208,14 @@ class StemMixerScreen : Fragment() {
         }
     }
 
-    /** Frees the audio players when the Mixer view goes away. */
+    /**
+     * Pauses when the Mixer view goes away, but keeps the stems and the position in the
+     * ViewModel's player, so coming back continues from the same spot.
+     */
     override fun onDestroyView() {
         progressJob?.cancel()
-        stemPlayer.release()
+        stemPlayer.onCompleted = null // The callback points at this view, which is going away.
+        stemPlayer.pause()
         super.onDestroyView()
     }
 

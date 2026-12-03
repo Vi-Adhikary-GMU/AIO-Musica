@@ -47,9 +47,26 @@ class StemMixerViewModel(
     private var mvsepRepository: MvsepRepository? = null
 
     /**
+     * The audio player for the stems. It lives here instead of in the Mixer screen, because
+     * this ViewModel survives tab switches. That way the song keeps its place when the user
+     * leaves the Mixer and comes back.
+     */
+    val stemPlayer = StemPlayer()
+
+    /**
      * Active separation coroutine.
      */
     private var separationJob: Job? = null
+
+    /**
+     * The id of the song the running separation belongs to (null when nothing is running).
+     */
+    private var separatingSongId: String? = null
+
+    /**
+     * The id of the song whose stems are in [stems] right now (null when there are none).
+     */
+    private var stemsSongId: String? = null
     /**
      * Current mixer tracks.
      */
@@ -70,6 +87,8 @@ class StemMixerViewModel(
     /**
      * Display order of stems: Vocals, Instrumental, the rest, Other last.
      */
+    private val savedAudioExtensions = setOf("mp3")
+
     private val stemOrder = listOf("vocal", "instrum", "guitar", "piano", "bass", "drum", "other")
 
     /**
@@ -95,9 +114,64 @@ class StemMixerViewModel(
 
     /**
      * Remembers which song the Mixer can separate.
+     *
+     * If a separation is running for a different song (the user picked another song in the
+     * Original tab), that separation is cancelled, because its result would belong to the
+     * song they left.
      */
     fun setCurrentSong(song: Song?) {
+        if (separationJob?.isActive == true && song?.id != separatingSongId) {
+            cancelSeparation()
+        }
         _currentSong.value = song
+    }
+
+    /**
+     * Shows the stems for [song]. Separated stems stay saved in the song's folder, so picking
+     * a song that was separated before brings its stems back without separating it again.
+     *
+     * Does nothing while a separation is running, and keeps the current stems (and any
+     * volume or mute changes) when they already belong to [song].
+     *
+     * @param song The song now selected in the Original tab, or null for none.
+     * @param songStemsDir The folder where this song's stems were saved, or null for none.
+     */
+    fun showStemsFor(song: Song?, songStemsDir: File?) {
+        if (separationJob?.isActive == true) return
+        val id = song?.id
+        if (id != null && id == stemsSongId) return
+
+        stemsSongId = id
+        val saved = if (songStemsDir != null) readSavedStems(songStemsDir) else emptyList()
+        _stems.value = saved
+        _status.value = if (saved.isEmpty()) "" else "Loaded saved stems"
+    }
+
+    /**
+     * Turns the audio files in a song's stem folder back into mixer tracks.
+     * Unfinished downloads (.part files) and other files are ignored.
+     */
+    private fun readSavedStems(dir: File): List<StemState> {
+        val files = dir.listFiles { file ->
+            file.isFile && file.extension.lowercase() in savedAudioExtensions
+        }.orEmpty()
+        return files.map { file ->
+            val name = file.nameWithoutExtension
+            StemState(
+                id = UUID.randomUUID().toString(),
+                name = name,
+                muted = isInstrumental(name),
+                audioFile = file
+            )
+        }.sortedBy { orderOf(it.name) }
+    }
+
+    /**
+     * Stops the running separation, if there is one. The status changes to
+     * "Separation cancelled" and the Mixer is ready for another song.
+     */
+    fun cancelSeparation() {
+        separationJob?.cancel()
     }
 
     /**
@@ -138,15 +212,19 @@ class StemMixerViewModel(
             _error.value = "Destination path is not a directory."
             return
         }
+        separatingSongId = _currentSong.value?.id
         separationJob = viewModelScope.launch {
             _isProcessing.value = true
             _error.value = null
             _status.value = "Uploading song..."
             _stems.value = emptyList()
+            stemsSongId = null
             try {
                 // Submit audio separation request.
                 val result = repository.separateSong(file)
                 _status.value = "Downloading separated tracks..."
+                // This run replaces the saved stems of the song, so old files don't pile up.
+                destinationDir.listFiles()?.forEach { it.delete() }
                 // Download the generated audio stems.
                 val downloaded = downloader.downloadStems(
                     stems = result,
@@ -162,6 +240,7 @@ class StemMixerViewModel(
                         audioFile = stem.file
                     )
                 }.sortedBy { orderOf(it.name) }
+                stemsSongId = separatingSongId
                 _status.value = "Separation complete!"
             } catch (e: CancellationException) {
                 _status.value = "Separation cancelled"
@@ -173,6 +252,7 @@ class StemMixerViewModel(
             } finally {
                 _isProcessing.value = false
                 separationJob = null
+                separatingSongId = null
             }
         }
     }
@@ -280,6 +360,14 @@ class StemMixerViewModel(
                 _status.value = "Export failed"
             }
         }
+    }
+
+    /**
+     * Frees the audio players when the app closes the ViewModel for good.
+     */
+    override fun onCleared() {
+        stemPlayer.release()
+        super.onCleared()
     }
 
     /**

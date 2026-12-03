@@ -19,5 +19,6 @@ data class Song(
     var artist: String = "Unknown Artist",
     var album: String = "Unknown Album",
     val uri: Uri,
-    val mimeType: String
+    val mimeType: String,
+    val coverPath: String? = null
 )
