@@ -5,6 +5,7 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
+import android.widget.Toast
 import androidx.core.view.isVisible
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.activityViewModels
@@ -16,12 +17,14 @@ import androidx.recyclerview.widget.RecyclerView
 import com.example.aio_musica.R
 import com.example.aio_musica.library.LibraryState
 import com.example.aio_musica.library.LibraryViewModel
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.launch
 
 /**
- * The Library tab: a read-only list of every song that has been added from the File tab.
+ * The Library tab: a list of every song that has been added from the File tab.
  * The songs come from library.json (through [LibraryViewModel]), so they are still here
- * after the app is closed and reopened.
+ * after the app is closed and reopened. Each song has a Delete button that removes it
+ * from the whole app (library, playlists and saved files) after the user confirms.
  */
 class LibraryScreen : Fragment() {
 
@@ -50,11 +53,10 @@ class LibraryScreen : Fragment() {
         songList = view.findViewById(R.id.songList)
         emptyText = view.findViewById(R.id.emptyText)
 
-        // No tap handling or action button yet: this tab only displays the songs.
         rowAdapter = RowAdapter(
-            actionLabel = null,
+            actionLabel = getString(R.string.library_delete_song),
             onRowClick = null,
-            onActionClick = null
+            onActionClick = { songId -> confirmDelete(songId) }
         )
         songList.layoutManager = LinearLayoutManager(requireContext())
         songList.adapter = rowAdapter
@@ -82,5 +84,21 @@ class LibraryScreen : Fragment() {
         }
         rowAdapter.submitList(rows)
         emptyText.isVisible = rows.isEmpty()
+    }
+
+    /** Asks before deleting, because the song disappears from every playlist too. */
+    private fun confirmDelete(songId: String) {
+        val song = viewModel.state.value.songs.firstOrNull { it.id == songId } ?: return
+
+        MaterialAlertDialogBuilder(requireContext())
+            .setTitle(R.string.library_delete_title)
+            .setMessage(getString(R.string.library_delete_message, song.title))
+            .setPositiveButton(R.string.library_delete_song) { _, _ ->
+                viewModel.deleteSong(songId)?.let {
+                    Toast.makeText(requireContext(), it, Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 }

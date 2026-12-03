@@ -23,13 +23,14 @@ class LibraryStorage(context: Context) {
 
         for (song in library.getSongs().values) {
             val item = JSONObject()
-
             item.put("id", song.id)
             item.put("title", song.title)
             item.put("artist", song.artist)
             item.put("album", song.album)
             item.put("uri", song.uri.toString())
             item.put("mimeType", song.mimeType)
+            // Only written when the song has a cover, so files without covers look the same as before.
+            song.coverPath?.let { item.put("coverPath", it) }
 
             songs.put(item)
         }
@@ -89,7 +90,9 @@ class LibraryStorage(context: Context) {
                 artist = item.getString("artist"),
                 album = item.getString("album"),
                 uri = uri,
-                mimeType = item.getString("mimeType")
+                mimeType = item.getString("mimeType"),
+                // Older library.json files have no cover, which simply means "no cover".
+                coverPath = item.optString("coverPath", "").ifEmpty { null }
             )
 
             library.addSong(song)
@@ -117,7 +120,6 @@ class LibraryStorage(context: Context) {
                 }
             }
         }
-
         return library
     }
 }

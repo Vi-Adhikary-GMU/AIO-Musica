@@ -6,6 +6,7 @@ import com.example.aio_musica.R
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.io.File
 
 /**
  * Sits between the playlist screens and [Library] / [LibraryStorage].
@@ -110,6 +111,34 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         return null
     }
     /**
+     * Deletes a song from the whole app: the library, every playlist that has it,
+     * its saved audio file and its saved cover. (Removing a song from just one playlist
+     * is [removeSong].)
+     * @param songId is the id of the song to delete
+     * @return an error message, or null on success
+     */
+    fun deleteSong(songId: String): String? {
+        val song = library.getSongs()[songId] ?: return null
+
+        try {
+            library.removeSong(song)
+        } catch (e: NoSuchElementException) {
+            // Already gone.
+        }
+        persist()
+
+        // Only files the app made itself are deleted, never anything the user picked.
+        val appFiles = getApplication<Application>().filesDir
+        val audio = song.uri.path?.let { File(it) }
+        if (audio != null && audio.parentFile == File(appFiles, "songs")) audio.delete()
+        song.coverPath?.let { path ->
+            val cover = File(path)
+            if (cover.parentFile == File(appFiles, "covers")) cover.delete()
+        }
+        return null
+    }
+
+    /**
      * Function to save the library to Storage
      */
     private fun persist() {
@@ -124,7 +153,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         _state.value = snapshot()
     }
 
-    /** Copies the current library into plain immutable objects for the UI. 
+    /** Copies the current library into plain immutable objects for the UI.
      * @return a LibraryState object which represents what the UI will display
      */
     private fun snapshot(): LibraryState {
