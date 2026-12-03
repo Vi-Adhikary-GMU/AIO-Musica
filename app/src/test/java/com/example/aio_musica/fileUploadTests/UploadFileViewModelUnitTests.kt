@@ -5,6 +5,7 @@ import android.net.Uri
 import com.example.aio_musica.file_upload.FileRepository
 import com.example.aio_musica.file_upload.ImportedFile
 import com.example.aio_musica.file_upload.ProgressUpdate
+import com.example.aio_musica.file_upload.SongDetails
 import com.example.aio_musica.file_upload.UploadFileViewModel
 import com.example.aio_musica.file_upload.UploadSate
 import com.example.aio_musica.library.Library
@@ -36,16 +37,33 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
+import java.io.InputStream
 
 /** Unit tests for [UploadFileViewModel]. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class UploadFileViewModelUnitTests {
 
     private val sampleFile = File("songs/track.mp3")
+
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    private val coverBytes = "cover-bytes".toByteArray()
+
+    /** A ViewModel that is allowed to save covers into a temporary folder. */
+    private fun vmWithCovers(
+        open: ((Uri) -> InputStream?)? = { ByteArrayInputStream(coverBytes) }
+    ) = UploadFileViewModel(
+        repository, library, libraryStorage, testDispatcher,
+        java.io.File(tmp.root, "covers"), open
+    )
 
 
     private val testDispatcher = UnconfinedTestDispatcher()
@@ -532,5 +550,137 @@ class UploadFileViewModelUnitTests {
         assertEquals(0.5f, progress, 0.0001f)
         assertEquals("oops", error)
         assertEquals(imported, importedFile)
+    }
+
+
+    @Test
+    fun uploadFile_typedDetails_overrideTheTags() {
+        stubTagReader(title = "Tag Title", artist = "Tag Artist", album = "Tag Album")
+        uploadReturning(flowOf(finalUpdate()))
+        viewModel.uploadFile(pickedUri, SongDetails("My Title", "My Artist", "My Album"))
+        val song = library.getSongs().values.single()
+        assertEquals("My Title", song.title)
+        assertEquals("My Artist", song.artist)
+        assertEquals("My Album", song.album)
+    }
+
+    @Test
+    fun uploadFile_blankDetails_keepTheTags() {
+        stubTagReader(title = "Tag Title", artist = "Tag Artist", album = "Tag Album")
+        uploadReturning(flowOf(finalUpdate()))
+        viewModel.uploadFile(pickedUri, SongDetails("", "   ", "  "))
+        val song = library.getSongs().values.single()
+        assertEquals("Tag Title", song.title)
+        assertEquals("Tag Artist", song.artist)
+        assertEquals("Tag Album", song.album)
+    }
+
+    @Test
+    fun uploadFile_onlyTheTitleTyped_otherFieldsComeFromTheTags() {
+        stubTagReader(title = "Tag Title", artist = "Tag Artist", album = "Tag Album")
+        uploadReturning(flowOf(finalUpdate()))
+        viewModel.uploadFile(pickedUri, SongDetails(title = "My Title"))
+        val song = library.getSongs().values.single()
+        assertEquals("My Title", song.title)
+        assertEquals("Tag Artist", song.artist)
+        assertEquals("Tag Album", song.album)
+    }
+
+    @Test
+    fun uploadFile_onlyTheAlbumTyped_titleAndArtistComeFromTheTags() {
+        stubTagReader(title = "Tag Title", artist = "Tag Artist", album = "Tag Album")
+        uploadReturning(flowOf(finalUpdate()))
+        viewModel.uploadFile(pickedUri, SongDetails(album = "My Album"))
+        val song = library.getSongs().values.single()
+        assertEquals("Tag Title", song.title)
+        assertEquals("Tag Artist", song.artist)
+        assertEquals("My Album", song.album)
+    }
+
+    @Test
+    fun uploadFile_typedDetails_areTrimmed() {
+        uploadReturning(flowOf(finalUpdate()))
+        viewModel.uploadFile(pickedUri, SongDetails("  My Title  ", " My Artist ", "  My Album "))
+        val song = library.getSongs().values.single()
+        assertEquals("My Title", song.title)
+        assertEquals("My Artist", song.artist)
+        assertEquals("My Album", song.album)
+    }
+
+    @Test
+    fun uploadFile_noTagsAndNothingTyped_usesFileNameAndUnknowns() {
+        uploadReturning(flowOf(finalUpdate(imported(displayName = "my_song.mp3"))))
+        viewModel.uploadFile(pickedUri)
+        val song = library.getSongs().values.single()
+        assertEquals("my_song", song.title)
+        assertEquals("Unknown Artist", song.artist)
+        assertEquals("Unknown Album", song.album)
+        assertNull(song.coverPath)
+    }
+
+    @Test
+    fun uploadFile_withCover_savesItInAppStorageAndRemembersThePath() {
+        uploadReturning(flowOf(finalUpdate()))
+        val vm = vmWithCovers()
+        vm.uploadFile(pickedUri, SongDetails(coverUri = mockk<Uri>()))
+        val song = library.getSongs().values.single()
+        val cover = File(song.coverPath!!)
+        assertEquals(File(tmp.root, "covers"), cover.parentFile)
+        assertTrue(cover.name.startsWith(song.id))
+        assertEquals("cover-bytes", cover.readText())
+    }
+
+    @Test
+    fun uploadFile_noCoverPicked_songHasNoCover() {
+        uploadReturning(flowOf(finalUpdate()))
+        vmWithCovers().uploadFile(pickedUri, SongDetails("Title", "Artist"))
+        assertNull(library.getSongs().values.single().coverPath)
+    }
+
+    @Test
+    fun uploadFile_coverCannotBeOpened_songIsStillImportedWithoutCover() {
+        uploadReturning(flowOf(finalUpdate()))
+        val vm = vmWithCovers(open = { null })
+
+        vm.uploadFile(pickedUri, SongDetails(coverUri = mockk<Uri>()))
+
+        assertTrue(vm.state.value.isUploadComplete)
+        assertNull(library.getSongs().values.single().coverPath)
+    }
+
+    @Test
+    fun uploadFile_coverReadFails_songIsStillImportedAndNoPartialFileRemains() {
+        uploadReturning(flowOf(finalUpdate()))
+        val vm = vmWithCovers(open = { throw IOException("disk unplugged") })
+        vm.uploadFile(pickedUri, SongDetails(coverUri = mockk<Uri>()))
+        assertTrue(vm.state.value.isUploadComplete)
+        assertNull(library.getSongs().values.single().coverPath)
+        assertTrue(File(tmp.root, "covers").listFiles().orEmpty().isEmpty())
+    }
+
+    @Test
+    fun uploadFile_coverPermissionDenied_songIsStillImportedWithoutCover() {
+        uploadReturning(flowOf(finalUpdate()))
+        val vm = vmWithCovers(open = { throw SecurityException("denied") })
+        vm.uploadFile(pickedUri, SongDetails(coverUri = mockk<Uri>()))
+        assertTrue(vm.state.value.isUploadComplete)
+        assertNull(library.getSongs().values.single().coverPath)
+    }
+
+    @Test
+    fun uploadFile_coversNotConfigured_coverIsIgnored() {
+        uploadReturning(flowOf(finalUpdate()))
+        viewModel.uploadFile(pickedUri, SongDetails(coverUri = mockk<Uri>()))
+        assertNull(library.getSongs().values.single().coverPath)
+    }
+
+    @Test
+    fun songDetails_defaultsAreEmpty() {
+        val details = SongDetails()
+        assertEquals("", details.title)
+        assertEquals("", details.artist)
+        assertEquals("", details.album)
+        assertNull(details.coverUri)
+        assertEquals(details, SongDetails().copy())
     }
 }

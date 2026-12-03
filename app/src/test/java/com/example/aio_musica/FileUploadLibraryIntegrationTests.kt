@@ -8,6 +8,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import com.example.aio_musica.file_upload.FileReader
 import com.example.aio_musica.file_upload.FileRepository
+import com.example.aio_musica.file_upload.SongDetails
 import com.example.aio_musica.file_upload.UploadFileViewModel
 import com.example.aio_musica.library.Library
 import com.example.aio_musica.library.LibraryStorage
@@ -543,5 +544,53 @@ class FileUploadLibraryIntegrationTest {
         assertFalse(state.isUploadComplete)
         assertFalse(state.isUploading)
         assertFalse(libraryJson.exists())
+    }
+
+    private fun newViewModelWithCovers() = UploadFileViewModel(
+        repository = FileRepository(
+            fileReader = FileReader(context, testDispatcher),
+            storageDir = songsDir,
+            ioDispatcher = testDispatcher
+        ),
+        library = library,
+        libraryStorage = storage,
+        ioDispatcher = testDispatcher,
+        coversDir = File(filesDir, "covers"),
+        openCover = { resolver.openInputStream(it) }
+    )
+    @Test
+    fun upload_typedDetailsAndCover_surviveAnAppRestart() {
+        tagTitle = "Tag Title"
+        tagArtist = "Tag Artist"
+        tagAlbum = "Tag Album"
+        val coverUri: Uri = mockk()
+        every { resolver.openInputStream(coverUri) } answers { ByteArrayInputStream(bytes(500)) }
+        val vm = newViewModelWithCovers()
+        vm.uploadFile(
+            pickFile("track.mp3"),
+            SongDetails(title = "My Title", artist = "My Artist", album = "My Album", coverUri = coverUri)
+        )
+        val reloaded = reloadFromDisk().getSongs().values.single()
+        assertEquals("My Title", reloaded.title)
+        assertEquals("My Artist", reloaded.artist)
+        assertEquals("My Album", reloaded.album)
+        assertArrayEquals(bytes(500), File(reloaded.coverPath!!).readBytes())
+    }
+
+    @Test
+    fun upload_withoutCover_loadsBackWithNoCover() {
+        viewModel.uploadFile(pickFile("track.mp3"))
+        assertNull(reloadFromDisk().getSongs().values.single().coverPath)
+    }
+
+    @Test
+    fun libraryJsonFromBeforeCovers_stillLoads_withNoCover() {
+        libraryJson.writeText(
+            """{"songs":[{"id":"old","title":"Old","artist":"A","album":"B",""" +
+                    """"uri":"file:///data/old.mp3","mimeType":"audio/mpeg"}],"playlists":[]}"""
+        )
+        val song = reloadFromDisk().getSongs().getValue("old")
+        assertEquals("Old", song.title)
+        assertNull(song.coverPath)
     }
 }

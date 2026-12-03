@@ -1,6 +1,9 @@
 package com.example.aio_musica.ui
 
+import android.net.Uri
 import android.os.Bundle
+import android.widget.EditText
+import android.widget.ImageView
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.isInvisible
@@ -18,6 +21,7 @@ import android.view.View
 import android.view.ViewGroup
 import com.example.aio_musica.file_upload.FileReader
 import com.example.aio_musica.file_upload.FileRepository
+import com.example.aio_musica.file_upload.SongDetails
 import com.example.aio_musica.file_upload.UploadFileViewModel
 import com.example.aio_musica.file_upload.UploadSate
 import com.example.aio_musica.library.LibraryStorage
@@ -45,31 +49,56 @@ class FileScreen : Fragment() {
 
     /**
      * The ViewModel needs a FileRepository, so it's created through a factory.
-     * Picked files are copied into `filesDir/songs`.
+     * Picked files are copied into `filesDir/songs`, covers into `filesDir/covers`.
      */
     private val viewModel: UploadFileViewModel by viewModels {
         viewModelFactory {
             initializer {
+                val appContext = requireContext().applicationContext
                 UploadFileViewModel(
                     FileRepository(
-                        fileReader = FileReader(requireContext().applicationContext, Dispatchers.IO),
-                        storageDir = File(requireContext().applicationContext.filesDir, "songs"),
+                        fileReader = FileReader(appContext, Dispatchers.IO),
+                        storageDir = File(appContext.filesDir, "songs"),
                         ioDispatcher = Dispatchers.IO
                     ),
                     library = library,
-                    libraryStorage = libraryStorage
+                    libraryStorage = libraryStorage,
+                    coversDir = File(appContext.filesDir, "covers"),
+                    openCover = { uri -> appContext.contentResolver.openInputStream(uri) }
                 )
             }
         }
     }
 
+    /** The song cover the user picked for the next song, or null. */
+    private var coverUri: Uri? = null
+
+    /** Remembers whether the last state was "complete" so the form is cleared only once per import. */
+    private var lastComplete = false
+
     /**
-     * Opens the system file picker (audio files only) and hands the chosen file to the ViewModel.
-     * The result is null if the user backed out without choosing anything.
+     * Opens the system file picker (audio files only) and hands the chosen file, together with
+     * what the user typed, to the ViewModel. The result is null if the user backed out.
      */
     private val pickFile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
-            viewModel.uploadFile(uri)
+            viewModel.uploadFile(
+                uri,
+                SongDetails(
+                    title = titleInput.text.toString(),
+                    artist = artistInput.text.toString(),
+                    album = albumInput.text.toString(),
+                    coverUri = coverUri
+                )
+            )
+        }
+    }
+
+    /** Opens the system image picker for the song cover. */
+    private val pickCover = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            coverUri = uri
+            coverPreview.setImageURI(uri)
         }
     }
 
@@ -77,6 +106,11 @@ class FileScreen : Fragment() {
     private lateinit var cancelButton: MaterialButton
     private lateinit var progressIndicator: LinearProgressIndicator
     private lateinit var statusText: TextView
+    private lateinit var titleInput: EditText
+    private lateinit var artistInput: EditText
+    private lateinit var albumInput: EditText
+    private lateinit var chooseCoverButton: MaterialButton
+    private lateinit var coverPreview: ImageView
 
     override fun onCreateView(
         inflater: LayoutInflater,
@@ -97,9 +131,21 @@ class FileScreen : Fragment() {
         cancelButton = view.findViewById(R.id.cancelButton)
         progressIndicator = view.findViewById(R.id.uploadProgress)
         statusText = view.findViewById(R.id.statusText)
+        titleInput = view.findViewById(R.id.titleInput)
+        artistInput = view.findViewById(R.id.artistInput)
+        albumInput = view.findViewById(R.id.albumInput)
+        chooseCoverButton = view.findViewById(R.id.chooseCoverButton)
+        coverPreview = view.findViewById(R.id.coverPreview)
+
+        // Come back to the same cover preview after the view is rebuilt (for example, rotation).
+        coverUri?.let { coverPreview.setImageURI(it) }
 
         selectFileButton.setOnClickListener {
             pickFile.launch(arrayOf("audio/*"))
+        }
+
+        chooseCoverButton.setOnClickListener {
+            pickCover.launch("image/*")
         }
 
         cancelButton.setOnClickListener {
@@ -117,11 +163,19 @@ class FileScreen : Fragment() {
 
     private fun render(state: UploadSate) {
         selectFileButton.isEnabled = !state.isUploading
+        chooseCoverButton.isEnabled = !state.isUploading
         cancelButton.isVisible = state.isUploading
 
         val percent = (state.progress * 100).toInt().coerceIn(0, 100)
         progressIndicator.isInvisible = !state.isUploading
         progressIndicator.setProgressCompat(percent, true)
+
+        // Empty the form once per successful import, so it is ready for the next song.
+        // A failed or cancelled upload keeps what the user typed.
+        if (state.isUploadComplete && !lastComplete) {
+            clearForm()
+        }
+        lastComplete = state.isUploadComplete
 
         statusText.text = when {
             state.errorMessage != null -> state.errorMessage
@@ -132,5 +186,13 @@ class FileScreen : Fragment() {
             )
             else -> getString(R.string.status_idle)
         }
+    }
+
+    private fun clearForm() {
+        titleInput.text.clear()
+        artistInput.text.clear()
+        albumInput.text.clear()
+        coverUri = null
+        coverPreview.setImageResource(android.R.drawable.ic_menu_gallery)
     }
 }

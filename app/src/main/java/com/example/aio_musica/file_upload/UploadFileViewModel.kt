@@ -17,11 +17,28 @@ import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.update
+import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
+import java.io.InputStream
 import com.example.aio_musica.library.Library
 import com.example.aio_musica.library.LibraryStorage
 import com.example.aio_musica.library.Metadata
+
+/**
+ * Details the user typed (and the cover they picked) on the File screen.
+ * Blank text means "use what the file's own tags say".
+ * @param title Song title, or blank to use the tag / file name.
+ * @param artist Artist name, or blank to use the tag.
+ * @param album Album name, or blank to use the tag (a single has no album).
+ * @param coverUri Song cover image the user picked, or null for none.
+ */
+data class SongDetails(
+    val title: String = "",
+    val artist: String = "",
+    val album: String = "",
+    val coverUri: Uri? = null
+)
 
 /**
  * ViewModel for importing a file into the app.
@@ -30,12 +47,16 @@ import com.example.aio_musica.library.Metadata
  * @param library The library containing songs and playlists
  * @param libraryStorage Handles saving the library to storage
  * @param ioDispatcher Used for reading the song's metadata and writing library.json off the main thread
+ * @param coversDir Folder in app storage where song covers are saved (null = covers are not saved)
+ * @param openCover Opens the picked cover image for reading (null = covers are not saved)
  */
 class UploadFileViewModel (
     private val repository: FileRepository,
     private val library: Library,
     private val libraryStorage: LibraryStorage,
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val coversDir: File? = null,
+    private val openCover: ((Uri) -> InputStream?)? = null
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(UploadSate())
@@ -58,8 +79,10 @@ class UploadFileViewModel (
      * - [FileNotFoundException]: the file could not be found/opened.
      * - [IOException]: reading or writing failed (e.g. device storage is full).
      * @param content The URI of the file to import.
+     * @param details Title, artist, album and cover the user typed. Anything left blank
+     * falls back to the file's own tags.
      */
-    fun uploadFile(content: Uri) {
+    fun uploadFile(content: Uri, details: SongDetails = SongDetails()) {
         if (_state.value.isUploading) return // Ignore picks while an upload is already running.
 
         uploadJob = repository
@@ -106,14 +129,22 @@ class UploadFileViewModel (
                 if(cause == null) {
                     val importedFile =  _state.value.importedFile
                     if (importedFile != null) {
-                        // Reading tags and writing library.json are blocking file operations.
+                        // Reading tags, saving the cover and writing library.json are blocking file operations.
                         withContext(ioDispatcher) {
                             val metadata = Metadata(
                                 uri = Uri.fromFile(importedFile.file),
                                 fallbackTitle = importedFile.displayName.substringBeforeLast('.'),
                                 mimeType = importedFile.mimeType.ifBlank { "audio/mpeg" }
                             )
-                            library.addSong(metadata.generateSong())
+                            val found = metadata.generateSong()
+                            // What the user typed wins; blank fields keep the file's own tags.
+                            val song = found.copy(
+                                title = details.title.trim().ifEmpty { found.title },
+                                artist = details.artist.trim().ifEmpty { found.artist },
+                                album = details.album.trim().ifEmpty { found.album },
+                                coverPath = saveCover(details.coverUri, found.id)
+                            )
+                            library.addSong(song)
                             libraryStorage.save(library)
                         }
                     }
@@ -155,6 +186,33 @@ class UploadFileViewModel (
      */
     fun cancelUpload() {
         uploadJob?.cancel()
+    }
+
+    /**
+     * Copies the picked song cover image into app storage so it still works if the original is deleted.
+     * A problem with the cover never fails the import: the song just has no cover.
+     * @param coverUri The image the user picked, or null.
+     * @param songId The id of the song the cover belongs to (used as the file name).
+     * @return The saved file's path, or null if there is no cover or it could not be saved.
+     */
+    private fun saveCover(coverUri: Uri?, songId: String): String? {
+        val dir = coversDir ?: return null
+        val open = openCover ?: return null
+        if (coverUri == null) return null
+
+        val target = File(dir, "$songId.img")
+        return try {
+            dir.mkdirs()
+            val input = open(coverUri) ?: return null
+            input.use { source -> target.outputStream().use { source.copyTo(it) } }
+            target.absolutePath
+        } catch (e: IOException) {
+            target.delete()
+            null
+        } catch (e: SecurityException) {
+            target.delete()
+            null
+        }
     }
 }
 
