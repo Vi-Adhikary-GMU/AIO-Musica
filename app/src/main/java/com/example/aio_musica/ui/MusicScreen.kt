@@ -2,6 +2,8 @@ package com.example.aio_musica.ui
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.Bundle
 import android.view.LayoutInflater
@@ -10,6 +12,7 @@ import android.view.ViewGroup
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.ImageView
 import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.TextView
@@ -47,7 +50,11 @@ class MusicScreen : Fragment() {
     private var isSeeking = false
     private var askedForNotificationPermission = false
 
+    /** The cover path currently drawn (null = the placeholder), so we only decode when it changes. */
+    private var shownCoverPath: String? = null
+
     private lateinit var songPicker: Spinner
+    private lateinit var albumArtwork: ImageView
     private lateinit var songTitle: TextView
     private lateinit var songArtist: TextView
     private lateinit var songProgress: SeekBar
@@ -130,6 +137,8 @@ class MusicScreen : Fragment() {
      */
     private fun setupPlayer(view: View) {
         songPicker = view.findViewById(R.id.songPicker)
+        albumArtwork = view.findViewById(R.id.albumArtwork)
+        shownCoverPath = null // The view is new, so draw the cover again.
         songTitle = view.findViewById(R.id.songTitle)
         songArtist = view.findViewById(R.id.songArtist)
         songProgress = view.findViewById(R.id.songProgress)
@@ -262,6 +271,7 @@ class MusicScreen : Fragment() {
         val song = state.currentSong
         songTitle.text = song?.title ?: getString(R.string.player_no_song)
         songArtist.text = song?.artist ?: getString(R.string.player_unknown_artist)
+        showCover(song?.coverPath)
 
         // Keep the selector on the song that is actually loaded.
         if (state.index in songs.indices && songPicker.selectedItemPosition != state.index) {
@@ -289,6 +299,28 @@ class MusicScreen : Fragment() {
     private fun showPosition(positionMs: Int) {
         songProgress.progress = positionMs
         currentTime.text = formatPlaybackTime(positionMs)
+    }
+
+    /** Shows the song's cover, or the placeholder icon when it has none. */
+    private fun showCover(path: String?) {
+        if (path == shownCoverPath) return
+        shownCoverPath = path
+
+        val cover = path?.let { loadCover(it) }
+        if (cover != null) {
+            albumArtwork.setImageBitmap(cover)
+        } else {
+            albumArtwork.setImageResource(android.R.drawable.ic_menu_gallery)
+        }
+    }
+
+    /** Decodes a cover at a sensible size so huge images don't use too much memory. */
+    private fun loadCover(path: String): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, bounds)
+        var sample = 1
+        while (bounds.outWidth / sample > 1024 || bounds.outHeight / sample > 1024) sample *= 2
+        return BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
     }
 
     /**
