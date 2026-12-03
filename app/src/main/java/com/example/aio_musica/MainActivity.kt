@@ -6,19 +6,29 @@ import android.view.View
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
+import android.widget.ImageButton
+import android.widget.ProgressBar
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.lifecycleScope
 import com.example.aio_musica.mvsep.MvsepClient
+import com.example.aio_musica.playback.PlaybackController
+import com.example.aio_musica.playback.PlaybackState
+import com.example.aio_musica.ui.formatPlaybackTime
 import com.example.aio_musica.ui.FileScreen
 import com.example.aio_musica.ui.LibraryScreen
 import com.example.aio_musica.ui.MusicScreen
 import com.example.aio_musica.ui.PlaylistScreen
 import com.example.aio_musica.ui.StemMixerViewModel
 import com.google.android.material.bottomnavigation.BottomNavigationView
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * Main activity for AIO Musica.
@@ -107,6 +117,8 @@ class MainActivity : AppCompatActivity() {
                 .replace(R.id.fragmentContainer, selectedScreen)
                 .commit()
 
+            // Update mini-player visibility for the selected screen.
+            renderMiniPlayer(item.itemId, PlaybackController.state.value)
             true
         }
 
@@ -116,6 +128,9 @@ class MainActivity : AppCompatActivity() {
             bottomNavigation.selectedItemId =
                 if (openMusicTab) R.id.nav_music else R.id.nav_file
         }
+
+        // Initialize compact playback controls.
+        setupMiniPlayer(bottomNavigation)
     }
 
     /**
@@ -202,5 +217,152 @@ class MainActivity : AppCompatActivity() {
             .get(StemMixerViewModel::class.java)
 
         viewModel.configure(repository)
+    }
+
+    /**
+     * Initializes the compact music player and its controls.
+     *
+     * Observes the shared PlaybackController while the activity
+     * is visible. Updates playback information without creating
+     * or managing a separate audio player.
+     *
+     * @param navigation The application's bottom navigation view.
+     */
+    private fun setupMiniPlayer(navigation: BottomNavigationView) {
+        val playPause =
+            findViewById<ImageButton>(R.id.miniPlayerPlayPause)
+
+        val next =
+            findViewById<ImageButton>(R.id.miniPlayerNext)
+
+        val titleArea =
+            findViewById<View>(R.id.miniPlayerTitleArea)
+
+        // Control the existing shared audio player.
+        playPause.setOnClickListener {
+            PlaybackController.toggle()
+        }
+
+        // Preserve the current playing or paused state when skipping.
+        next.setOnClickListener {
+            PlaybackController.skipToNext(
+                autoPlay = PlaybackController.state.value.isPlaying
+            )
+        }
+
+        // Return to the full music screen.
+        titleArea.setOnClickListener {
+            navigation.selectedItemId = R.id.nav_music
+        }
+
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+
+                // Respond to song and playback state changes.
+                launch {
+                    PlaybackController.state.collect { state ->
+                        renderMiniPlayer(
+                            navigation.selectedItemId,
+                            state
+                        )
+                    }
+                }
+
+                // Refresh the elapsed time while music is playing.
+                launch {
+                    while (true) {
+                        val state = PlaybackController.state.value
+
+                        if (state.isPlaying &&
+                            findViewById<View>(
+                                R.id.miniPlayer
+                            ).visibility == View.VISIBLE
+                        ) {
+                            updateMiniPlayerProgress(state)
+                        }
+
+                        delay(500L)
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Displays the mini-player for a loaded song when the user
+     * is outside the Music screen.
+     *
+     * Updates the song title, playback button, skip availability,
+     * and progress information to match the shared playback state.
+     *
+     * @param destinationId ID of the selected navigation destination.
+     * @param state Current state of the shared audio player.
+     */
+    private fun renderMiniPlayer(
+        destinationId: Int,
+        state: PlaybackState
+    ) {
+        val miniPlayer = findViewById<View>(R.id.miniPlayer)
+        val song = state.currentSong
+
+        // Hide when Music is open or no playable song is loaded.
+        if (destinationId == R.id.nav_music ||
+            !state.isLoaded || song == null
+        ) {
+            miniPlayer.visibility = View.GONE
+            return
+        }
+
+        miniPlayer.visibility = View.VISIBLE
+
+        findViewById<TextView>(R.id.miniPlayerTitle).text =
+            song.title
+
+        val playPause =
+            findViewById<ImageButton>(R.id.miniPlayerPlayPause)
+
+        playPause.setImageResource(
+            if (state.isPlaying) android.R.drawable.ic_media_pause
+            else android.R.drawable.ic_media_play
+        )
+
+        playPause.contentDescription = getString(
+            if (state.isPlaying) R.string.player_pause
+            else R.string.player_play
+        )
+
+        val next = findViewById<ImageButton>(R.id.miniPlayerNext)
+
+        // Skipping requires at least two songs.
+        next.isEnabled = state.queue.size > 1
+        next.alpha = if (next.isEnabled) 1f else 0.4f
+
+        updateMiniPlayerProgress(state)
+    }
+
+    /**
+     * Refreshes the elapsed playback time and progress indicator.
+     *
+     * Uses the live position from PlaybackController and restricts
+     * it to the duration of the loaded song.
+     *
+     * @param state Current playback state containing song duration.
+     */
+    private fun updateMiniPlayerProgress(state: PlaybackState) {
+        val position = PlaybackController.currentPosition()
+            .coerceIn(0, state.durationMs)
+
+        val progress =
+            findViewById<ProgressBar>(R.id.miniPlayerProgress)
+
+        progress.max = state.durationMs.coerceAtLeast(1)
+        progress.progress = position
+
+        findViewById<TextView>(R.id.miniPlayerTime).text =
+            getString(
+                R.string.mini_player_time,
+                formatPlaybackTime(position),
+                formatPlaybackTime(state.durationMs)
+            )
     }
 }
