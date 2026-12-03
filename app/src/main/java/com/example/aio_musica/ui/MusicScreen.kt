@@ -153,7 +153,22 @@ class MusicScreen : Fragment() {
         PlaybackController.attach(requireContext())
         libraryViewModel.reload()
         songs = libraryViewModel.state.value.songs
-        PlaybackController.syncQueue(songs)
+
+        // Preserve the playlist queue when returning to Music.
+        val playbackState = PlaybackController.state.value
+        if (playbackState.isPlaylistQueue) {
+            val songsById = songs.associateBy { it.id }
+            val playlistQueue = playbackState.queue.mapNotNull {
+                songsById[it.id]
+            }
+            if (playlistQueue.isNotEmpty()) {
+                PlaybackController.syncQueue(playlistQueue, isPlaylistQueue = true)
+            } else {
+                PlaybackController.syncQueue(songs)
+            }
+        } else {
+            PlaybackController.syncQueue(songs)
+        }
 
         val songNames = songs.map { "${it.title} - ${it.artist}" }
 
@@ -169,7 +184,9 @@ class MusicScreen : Fragment() {
         songPicker.adapter = adapter
 
         // Show the song that is already loaded (for example after changing tabs).
-        val currentIndex = PlaybackController.state.value.index
+        val currentIndex = songs.indexOfFirst {
+            it.id == PlaybackController.state.value.currentSong?.id
+        }
         if (currentIndex in songs.indices) {
             songPicker.setSelection(currentIndex, false)
         }
@@ -185,7 +202,9 @@ class MusicScreen : Fragment() {
                     position: Int,
                     id: Long
                 ) {
-                    if (position != PlaybackController.state.value.index) {
+                    val selectedSong = songs.getOrNull(position) ?: return
+                    if (selectedSong.id != PlaybackController.state.value.currentSong?.id) {
+                        PlaybackController.syncQueue(songs)
                         PlaybackController.select(position)
                     }
                 }
@@ -200,11 +219,15 @@ class MusicScreen : Fragment() {
 
         // The selector follows along in render().
         previousButton.setOnClickListener {
-            PlaybackController.skipToPrevious(autoPlay = false)
+            PlaybackController.skipToPrevious(
+                autoPlay = PlaybackController.state.value.isPlaying
+            )
         }
 
         nextButton.setOnClickListener {
-            PlaybackController.skipToNext(autoPlay = false)
+            PlaybackController.skipToNext(
+                autoPlay = PlaybackController.state.value.isPlaying
+            )
         }
 
         // Allow the user to move to a specific playback position.
@@ -273,13 +296,15 @@ class MusicScreen : Fragment() {
         songArtist.text = song?.artist ?: getString(R.string.player_unknown_artist)
         showCover(song?.coverPath)
 
-        // Keep the selector on the song that is actually loaded.
-        if (state.index in songs.indices && songPicker.selectedItemPosition != state.index) {
-            songPicker.setSelection(state.index, false)
+        val libraryIndex = songs.indexOfFirst {
+            it.id == song?.id
+        }
+        if (libraryIndex >= 0 && songPicker.selectedItemPosition != libraryIndex) {
+            songPicker.setSelection(libraryIndex, false)
         }
 
-        previousButton.isEnabled = songs.size > 1
-        nextButton.isEnabled = songs.size > 1
+        previousButton.isEnabled = state.queue.size > 1
+        nextButton.isEnabled = state.queue.size > 1
         playPauseButton.isEnabled = state.isLoaded
         playPauseButton.setText(
             if (state.isPlaying) R.string.player_pause else R.string.player_play

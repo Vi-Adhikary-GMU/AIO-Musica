@@ -17,6 +17,7 @@ import androidx.recyclerview.widget.RecyclerView
 import com.example.aio_musica.R
 import com.example.aio_musica.library.LibraryState
 import com.example.aio_musica.library.LibraryViewModel
+import com.example.aio_musica.playback.PlaybackController
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.launch
 
@@ -94,8 +95,12 @@ class LibraryScreen : Fragment() {
             .setTitle(R.string.library_delete_title)
             .setMessage(getString(R.string.library_delete_message, song.title))
             .setPositiveButton(R.string.library_delete_song) { _, _ ->
-                viewModel.deleteSong(songId)?.let {
-                    Toast.makeText(requireContext(), it, Toast.LENGTH_SHORT).show()
+                val error = viewModel.deleteSong(songId)
+                if (error == null) {
+                    // Keep the playback queue synchronized with the Library.
+                    PlaybackController.removeDeletedSong(songId)
+                } else {
+                    Toast.makeText(requireContext(), error, Toast.LENGTH_SHORT).show()
                 }
             }
             .setNegativeButton(android.R.string.cancel, null)

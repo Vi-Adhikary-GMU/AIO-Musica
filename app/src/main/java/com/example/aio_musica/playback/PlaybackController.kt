@@ -32,6 +32,7 @@ import kotlinx.coroutines.flow.update
  * @property isPlaying True while audio is being played.
  * @property positionMs Playback position at the last event, in milliseconds.
  * @property durationMs Length of the current song in milliseconds.
+ * @property isPlaylistQueue True when playing from a playlist queue.
  */
 data class PlaybackState(
     val queue: List<Song> = emptyList(),
@@ -39,7 +40,8 @@ data class PlaybackState(
     val isLoaded: Boolean = false,
     val isPlaying: Boolean = false,
     val positionMs: Int = 0,
-    val durationMs: Int = 0
+    val durationMs: Int = 0,
+    val isPlaylistQueue: Boolean = false
 ) {
     val currentSong: Song? get() = queue.getOrNull(index)
 }
@@ -125,29 +127,81 @@ object PlaybackController {
     }
 
     /**
-     * Makes [songs] the queue.
+     * Updates the playback queue while preserving the current song
+     * if it remains available in the supplied songs.
      *
-     * If the current song is still in the list (same id and file) it keeps playing
-     * untouched. Otherwise playback stops and the first song is prepared, not started.
+     * Otherwise, releases the current player and prepares the first
+     * available song without starting playback.
+     *
+     * @param songs Songs to include in the playback queue, in order.
+     * @param isPlaylistQueue Whether the queue represents a playlist.
      */
-    fun syncQueue(songs: List<Song>) {
+    fun syncQueue(
+        songs: List<Song>,
+        isPlaylistQueue: Boolean = false
+    ) {
         val current = _state.value.currentSong
+
         val keep = if (current != null && player != null) {
-            songs.indexOfFirst { it.id == current.id && it.uri == current.uri }
+            songs.indexOfFirst {
+                it.id == current.id && it.uri == current.uri
+            }
         } else {
             -1
         }
-
         if (keep >= 0) {
-            _state.update { it.copy(queue = songs, index = keep) }
+            _state.update {
+                it.copy(queue = songs,index = keep,isPlaylistQueue = isPlaylistQueue)
+            }
             return
         }
-
         releasePlayer()
-        _state.value = PlaybackState(queue = songs)
+        _state.value = PlaybackState(queue = songs, isPlaylistQueue = isPlaylistQueue)
         if (songs.isNotEmpty()) {
             load(0, autoPlay = false)
         }
+    }
+
+    /**
+     * Starts playback of a playlist from the specified song.
+     *
+     * Replaces the current queue with the supplied songs in order.
+     * Invalid selections leave the current playback unchanged.
+     *
+     * Precondition: The controller has been attached to a context.
+     *
+     * @param songs Ordered songs belonging to the playlist.
+     * @param startIndex Index of the song to begin playing.
+     */
+    fun playPlaylist(songs: List<Song>, startIndex: Int = 0) {
+        if (startIndex !in songs.indices || appContext == null) {
+            return
+        }
+        releasePlayer()
+        _state.value = PlaybackState(queue = songs.toList(), isPlaylistQueue = true)
+        load(startIndex, autoPlay = true)
+    }
+
+    /**
+     * Removes a deleted Library song from the active playback queue.
+     *
+     * Preserves playback if the current song is unaffected.
+     * If the current song is deleted, stops playback and prepares
+     * the first remaining song without automatically playing it.
+     * An empty queue clears the playback state.
+     *
+     * @param songId ID of the deleted Library song.
+     */
+    fun removeDeletedSong(songId: String) {
+        val state = _state.value
+
+        // Nothing to update if the song is not in the active queue.
+        if (state.queue.none { it.id == songId }) return
+        val remaining = state.queue.filterNot { it.id == songId }
+        syncQueue(
+            remaining,
+            isPlaylistQueue = state.isPlaylistQueue && remaining.isNotEmpty()
+        )
     }
 
     /** Prepares the song at [index] without starting it. */

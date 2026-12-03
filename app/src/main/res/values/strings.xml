@@ -31,6 +31,7 @@
     <string name="playlist_delete_message">\"%1$s\" will be deleted. The songs stay in your library.</string>
     <string name="playlist_add_songs">Add songs</string>
     <string name="playlist_add">Add</string>
+    <string name="playlist_shuffle_play">Shuffle Play</string>
     <string name="playlist_remove_song">Remove</string>
     <string name="playlist_library_empty">Your library has no songs yet. Add some from the File tab.</string>
     <string name="playlist_all_songs_added">Every song in your library is already in this playlist.</string>

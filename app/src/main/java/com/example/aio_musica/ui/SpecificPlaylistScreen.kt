@@ -16,6 +16,8 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.example.aio_musica.R
+import com.example.aio_musica.library.Song
+import com.example.aio_musica.playback.PlaybackController
 import com.example.aio_musica.library.LibraryState
 import com.example.aio_musica.library.LibraryViewModel
 import com.google.android.material.button.MaterialButton
@@ -23,8 +25,11 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.launch
 
 /**
- * Shows the songs inside one playlist and lets the user add songs from the library
- * or remove songs from the playlist. Create it with [newInstance].
+ * Displays the songs inside a playlist and allows users to add, remove, play, and shuffle its songs.
+ *
+ * Playback uses shared PlaybackController so music continues when navigating away from playlist.
+ *
+ * Creates this screen with [newInstance].
  */
 class SpecificPlaylistScreen : Fragment() {
 
@@ -37,6 +42,8 @@ class SpecificPlaylistScreen : Fragment() {
     private lateinit var songList: RecyclerView
     private lateinit var emptyText: TextView
     private lateinit var addSongsButton: MaterialButton
+
+    private lateinit var shufflePlayButton: MaterialButton
     private lateinit var rowAdapter: RowAdapter
 
     override fun onCreateView(
@@ -58,20 +65,26 @@ class SpecificPlaylistScreen : Fragment() {
         songList = view.findViewById(R.id.songList)
         emptyText = view.findViewById(R.id.emptyText)
         addSongsButton = view.findViewById(R.id.addSongsButton)
+        shufflePlayButton = view.findViewById(R.id.shufflePlayButton)
 
         titleText.text = playlistName
 
         rowAdapter = RowAdapter(
             actionLabel = getString(R.string.playlist_remove_song),
-            onRowClick = null,
+            onRowClick = { songId -> startPlaylistPlayback(songId)
+            },
             onActionClick = { songId ->
-                viewModel.removeSong(playlistName, songId)?.let { showMessage(it) }
+                viewModel.removeSong(playlistName, songId)?.let {
+                    showMessage(it)
+                }
             }
         )
+
         songList.layoutManager = LinearLayoutManager(requireContext())
         songList.adapter = rowAdapter
 
         addSongsButton.setOnClickListener { showAddSongsDialog() }
+        shufflePlayButton.setOnClickListener { startPlaylistPlayback(null) }
 
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -96,6 +109,51 @@ class SpecificPlaylistScreen : Fragment() {
         }
         rowAdapter.submitList(rows)
         emptyText.isVisible = rows.isEmpty()
+        shufflePlayButton.isEnabled = rows.isNotEmpty()
+    }
+
+    /**
+     * Retrieves the current playlist's songs in their saved order.
+     *
+     * Ignores references to songs no longer present in the Library.
+     *
+     * @return Ordered songs, or an empty list if the playlist
+     * does not exist.
+     */
+    private fun getPlaylistSongs(): List<Song> {
+        val state = viewModel.state.value
+        val playlist = state.playlists.firstOrNull {
+            it.name == playlistName
+        } ?: return emptyList()
+        val songsById = state.songs.associateBy { it.id }
+        return playlist.songIds.mapNotNull { songsById[it] }
+    }
+
+    /**
+     * Starts playback from the current playlist.
+     *
+     * When a song ID is provided, playback starts at that song
+     * in playlist order. Otherwise, the queue is shuffled.
+     * Empty playlists and invalid song selections are ignored.
+     *
+     * @param songId ID of the selected song, or null to shuffle.
+     */
+    private fun startPlaylistPlayback(songId: String?) {
+        val songs = getPlaylistSongs()
+
+        if (songs.isEmpty()) return
+        PlaybackController.attach(requireContext())
+        if (songId == null) {
+            // Randomize playback without changing the saved playlist.
+            PlaybackController.playPlaylist(songs.shuffled())
+        } else {
+            val index = songs.indexOfFirst { it.id == songId }
+            if (index < 0) return
+            PlaybackController.playPlaylist(songs, index)
+        }
+        if (!PlaybackController.state.value.isLoaded) {
+            showMessage(getString(R.string.player_load_error))
+        }
     }
 
     /**
