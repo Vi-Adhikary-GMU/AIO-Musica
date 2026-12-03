@@ -17,7 +17,11 @@
     <!--  Library  -->
     <string name="library_empty">Your library is empty. Add a song from the File tab.</string>
     <string name="library_song_subtitle">%1$s • %2$s</string>
-    
+    <!-- Add these inside <resources> in res/values/strings.xml -->
+    <string name="library_delete_song">Delete</string>
+    <string name="library_delete_title">Delete song?</string>
+    <string name="library_delete_message">\"%1$s\" will be removed from your library and from every playlist.</string>
+
     <!--  Playlists  -->
     <string name="playlist_new">New playlist</string>
     <string name="playlist_create">Create</string>
@@ -63,5 +67,15 @@
     <string name="mixer_empty_message">No separated tracks yet</string>
     <string name="player_load_error">Unable to play this song.</string>
     <string name="playback_channel_name">Music playback</string>
+
+
+    <string name="file_details_note">Song details (optional). Leave a box empty to use the tags inside the file.</string>
+    <string name="file_title_hint">Song title</string>
+    <string name="file_artist_hint">Artist name</string>
+    <string name="file_album_hint">Album name (leave empty for a single)</string>
+    <string name="file_choose_cover">Choose song cover</string>
+    <string name="file_cover_description">Song cover preview</string>
+
+
 
 </resources>
