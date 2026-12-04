@@ -46,6 +46,10 @@
     <string name="tab_original">Original</string>
     <string name="tab_mixer">Mixer</string>
 
+    <string name="library_title">Library of Songs </string>
+    <string name="playlists_title">Playlists</string>
+    <string name="file_upload_title">File Upload &amp; Details</string>
+
     <string name="stem_mute">Mute</string>
     <string name="stem_unmute">Unmute</string>
     <string name="stem_export_description">Export %1$s stem</string>
@@ -71,7 +75,7 @@
 
 
     <!-- Song metadata and cover upload. -->
-    <string name="file_details_note">Song details (optional). Leave a box empty to use the tags inside the file.</string>
+    <string name="file_details_note">Song details (optional). Leave a box empty to use the metadata inside the file.</string>
     <string name="file_title_hint">Song title</string>
     <string name="file_artist_hint">Artist name</string>
     <string name="file_album_hint">Album name (leave empty for a single)</string>
