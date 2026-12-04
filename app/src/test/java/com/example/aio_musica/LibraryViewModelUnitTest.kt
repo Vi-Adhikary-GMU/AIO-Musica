@@ -37,8 +37,11 @@ private fun makeSong(id: String, title: String = "Title $id"): Song {
 private fun mockUriParse() {
     mockkStatic(Uri::class)
     every { Uri.parse(any()) } answers {
+        val text = firstArg<String>()
         val uri = mockk<Uri>()
-        every { uri.toString() } returns firstArg<String>()
+        every { uri.toString() } returns text
+        // deleteSong looks at the file path. A song saved without a path loads back as "file://null".
+        every { uri.path } returns text.removePrefix("file://").takeUnless { it == "null" }
         uri
     }
 }
@@ -438,6 +441,7 @@ class RemoveSongViewModel {
         assertEquals(listOf("1", "2"), rockSongIds())
     }
 
+
     // test28: after removing a song, the published state is updated
     @Test
     fun removeSong_updatesPublishedState() {
@@ -496,5 +500,164 @@ class ViewModelPersistence {
         val reopened = LibraryViewModel(app)
 
         assertEquals(0, reopened.state.value.playlists.size)
+    }
+}
+
+class DeleteSongViewModel {
+    private lateinit var dir: File
+    private lateinit var songsDir: File
+    private lateinit var coversDir: File
+    private lateinit var app: Application
+
+    @Before
+    fun setUp() {
+        mockUriParse()
+        dir = Files.createTempDirectory("viewmodel-test").toFile()
+        songsDir = File(dir, "songs").also { it.mkdirs() }
+        coversDir = File(dir, "covers").also { it.mkdirs() }
+        app = makeApplication(dir)
+    }
+
+    @After
+    fun tearDown() {
+        dir.deleteRecursively()
+        unmockkAll()
+    }
+
+    // helper: a song whose Uri points at the given audio file (or has no path when audio is null)
+    private fun songFor(id: String, audio: File?, cover: File? = null): Song {
+        val uri = mockk<Uri>()
+        every { uri.toString() } returns "file://${audio?.absolutePath}"
+        every { uri.path } returns audio?.absolutePath
+        return Song(
+            id = id,
+            title = "Title $id",
+            uri = uri,
+            mimeType = "audio/mpeg",
+            coverPath = cover?.absolutePath
+        )
+    }
+
+    // helper: saves the songs and a playlist "Rock" that contains every one of them
+    private fun saveWithPlaylist(vararg songs: Song) {
+        val library = Library()
+        songs.forEach { library.addSong(it) }
+        val playlist = Playlist("Rock", library)
+        library.addPlaylist(playlist)
+        songs.forEach { playlist.addSong(it) }
+        LibraryStorage(app).save(library)
+    }
+
+    // test32: deleting a song removes it from the library
+    @Test
+    fun deleteSong_existingSong_isGoneFromLibrary() {
+        saveWithPlaylist(songFor("1", File(songsDir, "1.mp3")), songFor("2", File(songsDir, "2.mp3")))
+        val viewModel = LibraryViewModel(app)
+
+        val error = viewModel.deleteSong("1")
+
+        assertNull(error)
+        assertEquals(listOf("2"), viewModel.state.value.songs.map { it.id })
+    }
+
+    // test33: deleting a song also removes it from every playlist
+    @Test
+    fun deleteSong_songInPlaylist_isGoneFromPlaylist() {
+        saveWithPlaylist(songFor("1", File(songsDir, "1.mp3")), songFor("2", File(songsDir, "2.mp3")))
+        val viewModel = LibraryViewModel(app)
+
+        viewModel.deleteSong("1")
+
+        assertEquals(listOf("2"), viewModel.state.value.playlists.first { it.name == "Rock" }.songIds)
+    }
+
+    // test34: the deletion is saved to library.json
+    @Test
+    fun deleteSong_isRemovedFromStorage() {
+        saveWithPlaylist(songFor("1", File(songsDir, "1.mp3")), songFor("2", File(songsDir, "2.mp3")))
+        val viewModel = LibraryViewModel(app)
+
+        viewModel.deleteSong("1")
+
+        val saved = LibraryStorage(app).load()
+        assertEquals(setOf("2"), saved.getSongs().keys)
+        assertEquals(listOf("2"), saved.getPlaylists().getValue("Rock").getSongIDs())
+    }
+
+    // test35: the saved audio file and the saved cover are deleted from the phone
+    @Test
+    fun deleteSong_deletesTheAudioAndCoverFiles() {
+        val audio = File(songsDir, "1.mp3").also { it.writeText("audio") }
+        val cover = File(coversDir, "1.img").also { it.writeText("cover") }
+        saveWithPlaylist(songFor("1", audio, cover))
+        val viewModel = LibraryViewModel(app)
+
+        viewModel.deleteSong("1")
+
+        assertFalse(audio.exists())
+        assertFalse(cover.exists())
+    }
+
+    // test36: a song without a cover still has its audio file deleted
+    @Test
+    fun deleteSong_songWithoutCover_deletesTheAudioFile() {
+        val audio = File(songsDir, "1.mp3").also { it.writeText("audio") }
+        saveWithPlaylist(songFor("1", audio))
+        val viewModel = LibraryViewModel(app)
+
+        viewModel.deleteSong("1")
+
+        assertFalse(audio.exists())
+    }
+
+    // test37: files outside the app's songs and covers folders are never deleted
+    @Test
+    fun deleteSong_filesOutsideTheAppFolders_areKept() {
+        val elsewhere = File(dir, "elsewhere").also { it.mkdirs() }
+        val audio = File(elsewhere, "1.mp3").also { it.writeText("audio") }
+        val cover = File(elsewhere, "1.img").also { it.writeText("cover") }
+        saveWithPlaylist(songFor("1", audio, cover))
+        val viewModel = LibraryViewModel(app)
+
+        viewModel.deleteSong("1")
+
+        assertEquals(0, viewModel.state.value.songs.size)
+        assertTrue(audio.exists())
+        assertTrue(cover.exists())
+    }
+
+    // test38: a song that has no file path is still removed without a crash
+    @Test
+    fun deleteSong_songWithoutAFilePath_isStillRemoved() {
+        saveWithPlaylist(songFor("1", null))
+        val viewModel = LibraryViewModel(app)
+
+        val error = viewModel.deleteSong("1")
+
+        assertNull(error)
+        assertEquals(0, viewModel.state.value.songs.size)
+    }
+
+    // test39: deleting a song id that is not in the library returns null and changes nothing
+    @Test
+    fun deleteSong_unknownSongId_changesNothing() {
+        saveWithPlaylist(songFor("1", File(songsDir, "1.mp3")))
+        val viewModel = LibraryViewModel(app)
+
+        val error = viewModel.deleteSong("nope")
+
+        assertNull(error)
+        assertEquals(1, viewModel.state.value.songs.size)
+    }
+
+    // test40: a deleted song does not come back in a new ViewModel (like reopening the app)
+    @Test
+    fun newViewModel_afterDeletingSong_songStaysDeleted() {
+        saveWithPlaylist(songFor("1", File(songsDir, "1.mp3")), songFor("2", File(songsDir, "2.mp3")))
+        LibraryViewModel(app).deleteSong("1")
+
+        val reopened = LibraryViewModel(app)
+
+        assertEquals(listOf("2"), reopened.state.value.songs.map { it.id })
     }
 }

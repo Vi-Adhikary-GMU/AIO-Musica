@@ -10,6 +10,8 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.unmockkAll
+import org.json.JSONException
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -33,14 +35,16 @@ private fun makeSong(
     title: String = "Title $id",
     artist: String = "Artist $id",
     album: String = "Album $id",
-    mimeType: String = "audio/mpeg"
+    mimeType: String = "audio/mpeg",
+    coverPath: String? = null
 ) = Song(
     id = id,
     title = title,
     artist = artist,
     album = album,
     uri = makeUri("file:///songs/$id.mp3"),
-    mimeType = mimeType
+    mimeType = mimeType,
+    coverPath = coverPath
 )
 
 // LibraryStorage.load() calls Uri.parse()
@@ -340,5 +344,192 @@ class StorageFile {
 
         assertEquals(setOf("2"), loaded.getSongs().keys)
         assertTrue(loaded.getPlaylists().containsKey("New Playlist"))
+    }
+}
+
+class CoverPathStorage {
+    private lateinit var dir: File
+    private lateinit var storage: LibraryStorage
+    private lateinit var library: Library
+
+    @Before
+    fun setUp() {
+        mockUriParse()
+        dir = Files.createTempDirectory("library-test").toFile()
+        storage = LibraryStorage(makeContext(dir))
+        library = Library()
+    }
+
+    @After
+    fun tearDown() {
+        dir.deleteRecursively()
+        unmockkAll()
+    }
+    private fun writeLibraryJson(text: String) = File(dir, "library.json").writeText(text)
+
+    // test18: a song's cover path is the same after loading
+    @Test
+    fun saveLoad_coverPath_isPreserved() {
+        library.addSong(makeSong("1", coverPath = "/data/covers/1.img"))
+        storage.save(library)
+        val loaded = storage.load()
+        assertEquals("/data/covers/1.img", loaded.getSongs()["1"]?.coverPath)
+    }
+
+    // test19: a song without a cover still has no cover after loading
+    @Test
+    fun saveLoad_songWithoutCover_hasNoCover() {
+        library.addSong(makeSong("1"))
+
+        storage.save(library)
+        val loaded = storage.load()
+
+        assertNull(loaded.getSongs()["1"]?.coverPath)
+    }
+
+    // test20: a song without a cover does not get a coverPath entry in library.json
+    @Test
+    fun save_songWithoutCover_doesNotWriteACoverPathEntry() {
+        library.addSong(makeSong("1"))
+        storage.save(library)
+        val song = JSONObject(File(dir, "library.json").readText())
+            .getJSONArray("songs").getJSONObject(0)
+        assertFalse(song.has("coverPath"))
+    }
+
+    // test21: a library.json from before covers existed still loads, with no cover
+    @Test
+    fun load_fileWithoutCoverPath_loadsSongsWithNoCover() {
+        writeLibraryJson(
+            """{"songs":[{"id":"old","title":"Old","artist":"A","album":"B",""" +
+                    """"uri":"file:///songs/old.mp3","mimeType":"audio/mpeg"}],"playlists":[]}"""
+        )
+        val song = storage.load().getSongs().getValue("old")
+        assertEquals("Old", song.title)
+        assertNull(song.coverPath)
+    }
+
+    // test22: an empty coverPath text counts as no cover
+    @Test
+    fun load_emptyCoverPath_isTreatedAsNoCover() {
+        writeLibraryJson(
+            """{"songs":[{"id":"1","title":"T","artist":"A","album":"B",""" +
+                    """"uri":"file:///songs/1.mp3","mimeType":"audio/mpeg","coverPath":""}],"playlists":[]}"""
+        )
+        assertNull(storage.load().getSongs().getValue("1").coverPath)
+    }
+
+    // test23: covers of several songs do not get mixed up
+    @Test
+    fun saveLoad_eachSongKeepsItsOwnCover() {
+        library.addSong(makeSong("1", coverPath = "/covers/1.img"))
+        library.addSong(makeSong("2"))
+        library.addSong(makeSong("3", coverPath = "/covers/3.img"))
+        storage.save(library)
+        val loaded = storage.load()
+        assertEquals("/covers/1.img", loaded.getSongs().getValue("1").coverPath)
+        assertNull(loaded.getSongs().getValue("2").coverPath)
+        assertEquals("/covers/3.img", loaded.getSongs().getValue("3").coverPath)
+    }
+}
+
+class LibraryFileEdgeCases {
+    private lateinit var dir: File
+    private lateinit var storage: LibraryStorage
+    private lateinit var library: Library
+
+    @Before
+    fun setUp() {
+        mockUriParse()
+        dir = Files.createTempDirectory("library-test").toFile()
+        storage = LibraryStorage(makeContext(dir))
+        library = Library()
+    }
+
+    @After
+    fun tearDown() {
+        dir.deleteRecursively()
+        unmockkAll()
+    }
+
+    private fun writeLibraryJson(text: String) = File(dir, "library.json").writeText(text)
+
+    // test24: saving leaves no temporary file behind
+    @Test
+    fun save_leavesNoTemporaryFileBehind() {
+        library.addSong(makeSong("1"))
+        storage.save(library)
+        assertFalse(File(dir, "library.json.tmp").exists())
+    }
+
+    // test25: saving twice replaces the old file with the new contents
+    @Test
+    fun save_twice_theSecondSaveReplacesTheFirst() {
+        library.addSong(makeSong("1"))
+        storage.save(library)
+        library.addSong(makeSong("2"))
+        storage.save(library)
+        assertEquals(setOf("1", "2"), storage.load().getSongs().keys)
+        assertFalse(File(dir, "library.json.tmp").exists())
+    }
+
+    // test26: if the first rename fails, the old file is deleted and the rename is tried again.
+    // An empty folder named library.json blocks the first rename but can be deleted.
+    @Test
+    fun save_whenAnEmptyFolderBlocksTheFile_removesItAndStillSaves() {
+        File(dir, "library.json").mkdirs()
+        library.addSong(makeSong("1"))
+        storage.save(library)
+        assertTrue(File(dir, "library.json").isFile)
+        assertEquals(setOf("1"), storage.load().getSongs().keys)
+        assertFalse(File(dir, "library.json.tmp").exists())
+    }
+
+    // test27: if the file can never be replaced, save throws and cleans up the temporary file.
+    // A folder with something inside cannot be renamed over or deleted.
+    @Test
+    fun save_whenTheFileCannotBeReplaced_throwsAndRemovesTheTemporaryFile() {
+        val blocker = File(dir, "library.json")
+        blocker.mkdirs()
+        File(blocker, "keep.txt").writeText("keep")
+        library.addSong(makeSong("1"))
+        assertThrows(java.io.IOException::class.java) {
+            storage.save(library)
+        }
+        assertFalse(File(dir, "library.json.tmp").exists())
+        assertTrue(File(blocker, "keep.txt").exists())
+    }
+
+    // test28: a playlist that lists a song that is not in the library keeps only the real songs
+    @Test
+    fun load_playlistWithAMissingSong_skipsThatSong() {
+        writeLibraryJson(
+            """{"songs":[{"id":"1","title":"T","artist":"A","album":"B",""" +
+                    """"uri":"file:///songs/1.mp3","mimeType":"audio/mpeg"}],""" +
+                    """"playlists":[{"name":"Mix","date":1000,"songIDs":["ghost","1"]}]}"""
+        )
+        val playlist = storage.load().getPlaylists().getValue("Mix")
+        assertEquals(listOf("1"), playlist.getSongIDs())
+    }
+
+    // test29: a file that is not valid JSON throws JSONException
+    @Test
+    fun load_corruptFile_throwsJSONException() {
+        writeLibraryJson("this is not json")
+        assertThrows(JSONException::class.java) { storage.load() }
+    }
+
+    // test30: a song that is missing a required field throws JSONException
+    @Test
+    fun load_songMissingARequiredField_throwsJSONException() {
+        writeLibraryJson("""{"songs":[{"id":"1"}],"playlists":[]}""")
+        assertThrows(JSONException::class.java) { storage.load() }
+    }
+
+    // test31: a file without a songs list throws JSONException
+    @Test
+    fun load_fileWithoutASongsList_throwsJSONException() {
+        writeLibraryJson("""{"playlists":[]}""")
+        assertThrows(JSONException::class.java) { storage.load() }
     }
 }

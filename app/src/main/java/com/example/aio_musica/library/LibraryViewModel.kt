@@ -119,14 +119,8 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
      */
     fun deleteSong(songId: String): String? {
         val song = library.getSongs()[songId] ?: return null
-
-        try {
-            library.removeSong(song)
-        } catch (e: NoSuchElementException) {
-            // Already gone.
-        }
+        library.removeSong(song)
         persist()
-
         // Only files the app made itself are deleted, never anything the user picked.
         val appFiles = getApplication<Application>().filesDir
         val audio = song.uri.path?.let { File(it) }
